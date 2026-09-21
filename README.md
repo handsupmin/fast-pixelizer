@@ -1,3 +1,5 @@
+
+
 # fast-pixelizer
 
 Fast, zero-dependency image pixelation library. Works in **browser** and **Node.js**.
@@ -265,11 +267,11 @@ Compatible with the browser's built-in `ImageData`, `node-canvas`, and raw pixel
 
 #### `options: PixelateOptions`
 
-| Option       | Type                       | Default      | Description                                                                            |
-| ------------ | -------------------------- | ------------ | -------------------------------------------------------------------------------------- |
-| `resolution` | `number \| { cols, rows }` | **required** | Grid size. `32` keeps legacy 32×32 output. `{ cols, rows }` enables rectangular grids. |
-| `mode`       | `'clean' \| 'detail'`      | `'clean'`    | `'clean'` = most-frequent color per cell. `'detail'` = average color per cell.         |
-| `output`     | `'original' \| 'resized'`  | `'original'` | `'original'` = same dimensions as input. `'resized'` = output is grid-sized.           |
+| Option       | Type                       | Default      | Description                                                                                                                   |
+| ------------ | -------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `resolution` | `number \| { cols, rows }` | **required** | Grid size. `32` keeps legacy 32×32 output. `{ cols, rows }` enables rectangular grids. Values larger than the image dimensions are clamped automatically. |
+| `mode`       | `'clean' \| 'detail'`      | `'clean'`    | `'clean'` = most-frequent color per cell. `'detail'` = average color per cell.                                                 |
+| `output`     | `'original' \| 'resized'`  | `'original'` | `'original'` = same dimensions as input. `'resized'` = output is grid-sized.                                                   |
 
 #### `PixelateResult`
 
