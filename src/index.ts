@@ -2,6 +2,17 @@ import { getAverageColor, getFrequentColor } from './algorithms'
 
 export { snap } from './snap'
 export type { SnapOptions, SnapResult } from './snap'
+export { refineLines } from './lines'
+export type { CornerStyle, RefineLinesOptions, RefineLinesResult, RefineLinesStats } from './lines'
+export { cleanSprite } from './sprite'
+export type { CleanSpriteOptions, CleanSpriteResult, CleanSpriteStats } from './sprite'
+export type { SourceGuide } from './guide'
+export { analyzePixelArt } from './analyze'
+export type { PixelArtReport } from './analyze'
+export { removeBackground } from './background'
+export type { RemoveBackgroundOptions, RemoveBackgroundResult } from './background'
+export { snapFrames } from './frames'
+export type { SnapFramesOptions, SnapFramesResult } from './frames'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 

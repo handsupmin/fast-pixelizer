@@ -136,6 +136,55 @@ const result = snap(imageData)
 
 ---
 
+### Sprites that sit off the grid
+
+A sprite rarely starts exactly at the image corner: it is cropped, padded, or drawn somewhere on a white canvas. A grid counted from the corner then cuts through the middle of its pixels. For images with a flat or transparent backdrop, `snap()` reads the pixel size off the art and moves the grid lines onto the edges between its pixels, so the sprite comes out pixel for pixel wherever it sits. No option to set; scenes and already-aligned pixel art are left as they are.
+
+## Clean Sprites — The Outline the Art Drew
+
+Snapping fixes the grid, but AI line art does not sit on the grid. Where a line falls half in one cell and half in the next, a per-cell vote loses it in both (the outline breaks) or wins it in both (the outline doubles), and backdrop that shows through leaves light specks. `cleanSprite()` goes back to the source image and puts the outline where the art drew it:
+
+| Before (`snap` + `removeBackground`)                          | After `cleanSprite()`                                        |
+| ------------------------------------------------------------- | ------------------------------------------------------------ |
+| <img src="./examples/example-lines-before.png" width="360" /> | <img src="./examples/example-lines-after.png" width="360" /> |
+
+- **The thickness the art uses** — measured from the source: a 1 px outline stays 1 px, a 3 px outline stays 3 px, and art without an outline does not get one
+- **Closed, even lines** — breaks are closed from the source, doubled layers and stubs sticking out of the line are removed
+- **One corner style** — square (L-shaped) or diagonal ("pixel-perfect") corners, whichever the art uses
+- **A clean cut** — flat backdrop removed with hard alpha, gaps walled in by line art opened, backdrop specks gone; highlights inside the art stay
+- **Despeckle** — stray single pixels blend in; high-contrast eye shines and sparkles stay
+
+Dark areas that are dark by design (hair, boots, pupils) are left alone.
+
+```ts
+import { snap, cleanSprite, analyzePixelArt } from 'fast-pixelizer'
+
+const grid = snap(image, { output: 'resized' }) // one pixel per cell
+const sprite = cleanSprite(grid, {
+  source: { image, colCuts: grid.sourceColCuts, rowCuts: grid.sourceRowCuts },
+})
+
+sprite.stats.thickness // 1: what the source draws
+analyzePixelArt(sprite).score // 80.4 (57.5 for the plain snap above)
+```
+
+Without `source` it works from the grid alone (`refineLines()` is that part on its own), which is less exact but needs nothing else.
+
+## Animations — GIFs and Video Frames Without Jitter
+
+Snapping each frame on its own makes the grid and palette drift, so the animation shimmers. `snapFrames()` detects the grid once, quantizes every frame with one shared palette, and keeps a cell's color when its source pixels did not change.
+
+```ts
+import { snapFrames, cleanSprite } from 'fast-pixelizer'
+
+const { frames, width, height, colCuts, rowCuts } = snapFrames(gifFrames, { colorVariety: 32 })
+const clean = frames.map((data, i) =>
+  cleanSprite({ data, width, height }, { source: { image: gifFrames[i], colCuts, rowCuts } }),
+)
+```
+
+To keep every frame consistent, pass frame 0's `background`, `tolerance`, `stats.inkThreshold`, `stats.thickness` and `stats.corners` as options for the other frames.
+
 ## Pixelate Mode — Generate Pixel Art from Any Image
 
 |           |             Original             |                   `clean`                    |                    `detail`                    |
@@ -246,6 +295,66 @@ interface SnapResult {
   rowCuts: number[] // row boundaries (for grid overlay)
 }
 ```
+
+---
+
+### `cleanSprite(input, options?): CleanSpriteResult`
+
+From a snapped grid to a finished sprite: cuts a flat backdrop, then makes the outline what the art drew. Takes every `refineLines()` option, plus:
+
+| Option       | Type                           | Default  | Description                                                                                               |
+| ------------ | ------------------------------ | -------- | --------------------------------------------------------------------------------------------------------- |
+| `source`     | `{ image, colCuts, rowCuts }`  | none     | The image the grid was sampled from, with the cuts `snap()` returns as `sourceColCuts` / `sourceRowCuts`. |
+| `background` | `'auto' \| [r, g, b] \| false` | `'auto'` | Backdrop to cut when the image has no transparency yet. `'auto'` detects a flat one; `false` leaves it.   |
+| `tolerance`  | `number`                       | auto     | OKLab distance (0–1) that still counts as backdrop.                                                       |
+
+Returns `{ data, width, height, background, tolerance, stats }`. `stats` is the `refineLines()` stats plus `backgroundRemoved` and `cellsCorrected` (cells fixed from the source).
+
+---
+
+### `refineLines(input, options?): RefineLinesResult`
+
+Cleans the line work of grid-level pixel art (e.g. `snap(..., { output: 'resized' })`) without the source image.
+
+| Option         | Type                                        | Default  | Description                                                                                    |
+| -------------- | ------------------------------------------- | -------- | ---------------------------------------------------------------------------------------------- |
+| `thickness`    | `'auto' \| number \| false`                 | `'auto'` | Outline thickness in px. `'auto'` keeps what the art has; `false` leaves it alone.             |
+| `corners`      | `'auto' \| 'square' \| 'diagonal' \| false` | `'auto'` | Keep the L-shaped corner pixel (`square`) or remove it (`diagonal`). `'auto'` follows the art. |
+| `closeGaps`    | `boolean`                                   | `true`   | Close outline breaks along the silhouette (outlined art only).                                 |
+| `pruneSpurs`   | `boolean`                                   | `true`   | Remove short ink stubs that stick out of the outline.                                          |
+| `despeckle`    | `boolean`                                   | `true`   | Blend isolated noise pixels and tiny holes into their surroundings.                            |
+| `inkThreshold` | `number`                                    | auto     | OKLab lightness (0–1) at or below which a pixel counts as ink.                                 |
+
+Returns `{ data, width, height, stats }`. `stats` has the `thickness` and `corners` that were applied (`null` when the art has no outline, in which case none is drawn), every fix count (`gapsClosed`, `halosTrimmed`, `pixelsThinned`, `spursRemoved`, `cornersAdded`, `cornersRemoved`, `holesFilled`, `specksRemoved`) and the `inkThreshold` used.
+
+---
+
+### `removeBackground(input, options?): RemoveBackgroundResult`
+
+Removes a flat backdrop with a hard alpha cutoff. The color and tolerance are detected from the image border when omitted; nothing is removed when the border is not a flat color.
+
+| Option       | Type        | Default | Description                                                |
+| ------------ | ----------- | ------- | ---------------------------------------------------------- |
+| `color`      | `[r, g, b]` | auto    | Background color.                                          |
+| `tolerance`  | `number`    | auto    | OKLab distance (0–1) that still counts as background.      |
+| `contiguous` | `boolean`   | `true`  | Only remove background connected to the border.            |
+| `pockets`    | `boolean`   | `true`  | Also clear enclosed background walled in by dark line art. |
+
+Returns `{ data, width, height, background, tolerance, removedPixels }`.
+
+---
+
+### `analyzePixelArt(input): PixelArtReport`
+
+Scores grid-level pixel art from 0 to 100 and reports `colors`, `orphanPixels`, `outlineCoverage` (share of the silhouette drawn in line ink), `lineThickness` (px, `null` without an outline), `evenLines` (share of the outline that is exactly that thick), `strayInk` (ink in stubs sticking out of the line), `cornerStyle` and `mixedCorners` (outline steps that do not follow it).
+
+---
+
+### `snapFrames(frames, options?): SnapFramesResult`
+
+Snaps same-sized animation frames to one shared grid and palette. Accepts every `snap()` option plus `referenceFrame` (default `0`) and `stabilize` (default `true`). Returns grid-level `frames`, the grid `width`/`height`, and `colCuts`/`rowCuts` in input coordinates.
+
+`SnapResult` now also includes `sourceColCuts` / `sourceRowCuts`: the cell boundaries in the input image each output cell was sampled from.
 
 ---
 

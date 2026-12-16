@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 1.4.0
+
+- Added `cleanSprite()`: from a snapped grid to a finished sprite in one call. Given the source image, it measures the outline the art drew (thickness in cells, where the ink sits in each cell, corner style) and puts it back: lines that straddle two cells are recovered instead of broken or doubled, backdrop that shows through is cut, and thin parts keep their fill.
+- `cleanSprite()` with a source also tells white cloth from a walled-in gap by whether it matches the backdrop exactly, recovers outlines thinner than a cell that split across two cells, and puts back small highlights (eye shines) the grid lost entirely.
+- Added `refineLines()` for grid-level pixel art without the source: an even outline at the art's own thickness (`thickness: 'auto' | number | false`), one corner style (`corners: 'auto' | 'square' | 'diagonal' | false`), closed gaps, pruned stubs, filled pinholes, blended single-pixel noise. Art without an outline does not get one. Small dark details such as pupils are protected.
+- Added `analyzePixelArt()` with a 0–100 score plus orphan pixels, outline coverage, line thickness, even-line share, stray ink and mixed corners.
+- Added `removeBackground()` with border-detected color and tolerance, hard alpha, and removal of enclosed background pockets walled in by line art. Auto-detection backs off on textured scenes, where a fill would creep through the dark cracks between rocks, and leaves light areas that are not walled in by line ink (armor highlights).
+- Added `snapFrames()` to snap GIF/video frames to one shared grid and palette, with temporal stabilization for unchanged cells.
+- `snap()` now fits its grid to a sprite on a flat or transparent backdrop instead of counting cells from the image corner: the pixel size is read from the art (the most common distance between color changes) when the periodic estimate is implausible, and the grid lines are then shifted and scaled, with one scale for both axes, onto the edges between the art's pixels. A sprite cropped or placed anywhere in the image comes out pixel for pixel, and chunky sprites that were scaled up after they were drawn get their real pixel size instead of the 2-px period of the upscale. Scenes, and pixel art whose grid already sits on its edges, are unchanged.
+- Fixed `snap()` returning cell data one column wider than its reported width on square images whose columns and rows came out with different phase-aligned counts, which sheared the whole result.
+- `SnapResult` now includes `sourceColCuts` and `sourceRowCuts` in input coordinates.
+
 ## 1.3.7
 
 - Improved `snap()` on pixel art screenshots with internal 1px editor grid gutters by counting only cell-like runs.

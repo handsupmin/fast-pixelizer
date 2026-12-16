@@ -18,6 +18,7 @@ import {
   trimTinyEdgeCells,
   walk,
 } from './snap-profile'
+import { fitGridLines, hasFlatBackdrop, measureDotSize } from './snap-align'
 import { kmeansQuantize } from './snap-quantize'
 import { detectExactTransitionGrid } from './snap-transitions'
 import { detectUniformCellGrid } from './snap-uniform'
@@ -33,6 +34,8 @@ const COARSE_DETAIL_NEIGHBOR_RATIO = 0.25
 const PERIODIC_CONFIDENCE_FLOOR = 0.55
 const HARMONIC_RATIO_TOLERANCE = 0.08
 const ORIGINAL_SIZE_EXPANSION_LIMIT = 1.02
+/** Relative difference within which two pixel-size estimates count as the same. */
+const DOT_AGREEMENT = 0.15
 
 export interface SnapOptions {
   /**
@@ -62,6 +65,10 @@ export interface SnapResult {
   rowCuts: number[]
   /** Whether an already-clean source palette was preserved without quantization. */
   preservedSourceColors: boolean
+  /** Column boundaries in the *input* image that each output cell was sampled from. */
+  sourceColCuts: number[]
+  /** Row boundaries in the *input* image that each output cell was sampled from. */
+  sourceRowCuts: number[]
 }
 
 function paintUniformCells(cells: Uint8ClampedArray, cols: number, rows: number, cellSize: number) {
@@ -222,6 +229,18 @@ function buildPhaseAlignedCuts(limit: number, step: number, phase: number): numb
   }
   if (cuts[cuts.length - 1] !== limit) cuts.push(limit)
   return cuts
+}
+
+/** Drops cuts until `count` cells remain, merging the smaller edge cell into its neighbor. */
+function fitCutsToCount(cuts: number[], count: number): number[] {
+  const fitted = [...cuts]
+  while (fitted.length - 1 > count && fitted.length > 2) {
+    const first = fitted[1] - fitted[0]
+    const last = fitted[fitted.length - 1] - fitted[fitted.length - 2]
+    if (first <= last) fitted.splice(1, 1)
+    else fitted.splice(fitted.length - 2, 1)
+  }
+  return fitted
 }
 
 function shouldPreserveNativePixels(
@@ -446,6 +465,9 @@ export function snap(input: ImageLike, options?: SnapOptions): SnapResult {
   let walkedColCuts: number[] | null = null
   let walkedRowCuts: number[] | null = null
   let preserveSamplingLayout = false
+  const flatBackdrop = hasFlatBackdrop(data, width, height)
+  /** Pixel size of a sprite on a flat backdrop, when it disagrees with the periodic estimate. */
+  let spriteDot: number | null = null
 
   if (!uniformGrid && nativePixelPalette) {
     if (
@@ -466,6 +488,8 @@ export function snap(input: ImageLike, options?: SnapOptions): SnapResult {
         colCuts: buildUniformCuts(width, width),
         rowCuts: buildUniformCuts(height, height),
         preservedSourceColors: true,
+        sourceColCuts: buildUniformCuts(width, width),
+        sourceRowCuts: buildUniformCuts(height, height),
       }
     }
   }
@@ -478,6 +502,21 @@ export function snap(input: ImageLike, options?: SnapOptions): SnapResult {
     rowStepEstimate = estimatePeriodicStep(rowProfile)
     const fallbackStep = Math.max(1, Math.min(width, height) / FALLBACK_SEGMENTS)
     const baseStep = combinePeriodicSteps(colStepEstimate, rowStepEstimate, fallbackStep)
+    // On a flat backdrop the pixel size can be read off the art directly. When that says
+    // something clearly different from the periodic estimate (which locks onto upscaling
+    // artifacts and half pixels), the art wins.
+    // A confident period of plausible size is real crisp pixel art and is kept as it is.
+    const periodIsTrusted =
+      colStepEstimate !== null &&
+      rowStepEstimate !== null &&
+      colStepEstimate.confidence >= PERIODIC_CONFIDENCE_FLOOR &&
+      rowStepEstimate.confidence >= PERIODIC_CONFIDENCE_FLOOR &&
+      neighborRatio >= CRISP_PIXEL_NEIGHBOR_RATIO &&
+      baseStep >= minimumPlausibleStep(width, height)
+    if (flatBackdrop && !periodIsTrusted) {
+      const dot = measureDotSize(data, width, height)
+      if (dot !== null && Math.abs(dot - baseStep) > dot * DOT_AGREEMENT) spriteDot = dot
+    }
     const crispPixelGrid =
       colStepEstimate !== null &&
       rowStepEstimate !== null &&
@@ -510,6 +549,9 @@ export function snap(input: ImageLike, options?: SnapOptions): SnapResult {
       const sharedCount = Math.max(MIN_CELLS, Math.min(numCols, numRows))
       numCols = sharedCount
       numRows = sharedCount
+      // The cells are sampled along these cuts, so they must agree with the counts.
+      if (samplingColCuts) samplingColCuts = fitCutsToCount(samplingColCuts, numCols)
+      if (samplingRowCuts) samplingRowCuts = fitCutsToCount(samplingRowCuts, numRows)
     }
 
     const minStep = minimumPlausibleStep(width, height)
@@ -536,6 +578,47 @@ export function snap(input: ImageLike, options?: SnapOptions): SnapResult {
     numRows = plausibleGrid.rows
   }
 
+  // A sprite on a flat backdrop can sit anywhere in the image: move the grid lines onto
+  // the edges of its pixels instead of counting cells from the image corner.
+  // (Cuts that already sit on the edges gain nothing from a fit and are left alone.)
+  let fittedToArt = false
+  if (!hasStrongGrid && spriteDot !== null) {
+    numCols = Math.max(MIN_CELLS, Math.round(width / spriteDot))
+    numRows = Math.max(MIN_CELLS, Math.round(height / spriteDot))
+    samplingColCuts = null
+    samplingRowCuts = null
+    walkedColCuts = null
+    walkedRowCuts = null
+    preserveSamplingLayout = false
+  }
+  // An exact grid is checked too: found from cell sizes alone, it can still start in the
+  // wrong place. Exact pixel art that starts at the corner gains nothing and is unchanged.
+  const fitProfiles =
+    flatBackdrop && exactUniformScale === 1
+      ? {
+          cols: colProfile ?? computeColProfile(data, width, height),
+          rows: rowProfile ?? computeRowProfile(data, width, height),
+        }
+      : null
+  if (fitProfiles) {
+    const fitted = fitGridLines(
+      fitProfiles.cols,
+      fitProfiles.rows,
+      width,
+      height,
+      samplingColCuts ?? buildUniformCuts(width, numCols),
+      samplingRowCuts ?? buildUniformCuts(height, numRows),
+    )
+    if (fitted) {
+      samplingColCuts = fitted.colCuts
+      samplingRowCuts = fitted.rowCuts
+      numCols = fitted.colCuts.length - 1
+      numRows = fitted.rowCuts.length - 1
+      preserveSamplingLayout = false
+      fittedToArt = true
+    }
+  }
+
   const detectedResolution = Math.round((numCols + numRows) / 2)
   const preserveGeneratedDetail = shouldPreserveGeneratedDetail(
     hasStrongGrid,
@@ -553,7 +636,14 @@ export function snap(input: ImageLike, options?: SnapOptions): SnapResult {
     numRows,
     neighborRatio,
   )
-  if (enhanceCoarseGeneratedDetail && walkedColCuts && walkedRowCuts && colProfile && rowProfile) {
+  if (
+    !fittedToArt &&
+    enhanceCoarseGeneratedDetail &&
+    walkedColCuts &&
+    walkedRowCuts &&
+    colProfile &&
+    rowProfile
+  ) {
     samplingColCuts = buildLocallyAlignedCuts(colProfile, width, numCols)
     samplingRowCuts = buildLocallyAlignedCuts(rowProfile, height, numRows)
   }
@@ -601,6 +691,8 @@ export function snap(input: ImageLike, options?: SnapOptions): SnapResult {
         colCuts: sourceColCuts,
         rowCuts: sourceRowCuts,
         preservedSourceColors: true,
+        sourceColCuts,
+        sourceRowCuts,
       }
     }
     const rendered = paintUniformCells(cells, numCols, numRows, cellSize)
@@ -615,6 +707,8 @@ export function snap(input: ImageLike, options?: SnapOptions): SnapResult {
       colCuts: uniformColCuts,
       rowCuts: uniformRowCuts,
       preservedSourceColors: hasStrongGrid,
+      sourceColCuts,
+      sourceRowCuts,
     }
   }
 
@@ -626,5 +720,7 @@ export function snap(input: ImageLike, options?: SnapOptions): SnapResult {
     colCuts: uniformColCuts,
     rowCuts: uniformRowCuts,
     preservedSourceColors: hasStrongGrid,
+    sourceColCuts,
+    sourceRowCuts,
   }
 }

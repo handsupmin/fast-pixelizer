@@ -537,3 +537,125 @@ test('package 64px detail example recovers its generated source grid', async () 
 
   assert.deepEqual({ cols: grid.cols, rows: grid.rows }, { cols: 64, rows: 64 })
 })
+
+test('snap output always holds exactly width × height cells', async () => {
+  // A square sprite whose columns and rows come out with different phase-aligned counts:
+  // the cell data must follow the shared count, or every row shears by one cell.
+  const input = await loadImage('examples/5.gpt-chunky.png')
+  for (const output of ['resized', 'original']) {
+    const result = snap(input, { colorVariety: 32, output })
+    assert.equal(result.data.length, result.width * result.height * 4, `${output} data size`)
+  }
+  const grid = snap(input, { colorVariety: 32, output: 'resized' })
+  // 12.8-px dots in a 627-px image: 49 cells, give or take the partial ones at the edges.
+  assert.ok(Math.abs(grid.width - 49) <= 1 && Math.abs(grid.height - 49) <= 1)
+  assert.equal(grid.sourceColCuts.length, grid.width + 1)
+  assert.equal(grid.sourceRowCuts.length, grid.height + 1)
+})
+
+/**
+ * A sprite drawn at `scale` px per pixel, placed `offsetX`/`offsetY` px into a white canvas
+ * and softened like a resampled image, so its grid does not start at the image corner.
+ */
+function makeOffsetSprite(scale, offsetX, offsetY) {
+  const cells = 24
+  const palette = [
+    [255, 255, 255],
+    [24, 20, 28],
+    [226, 122, 52],
+    [250, 232, 196],
+    [120, 60, 150],
+  ]
+  const art = []
+  for (let y = 0; y < cells; y++) {
+    const row = []
+    for (let x = 0; x < cells; x++) {
+      const dx = x - 11.5
+      const dy = y - 11.5
+      const d = Math.hypot(dx, dy)
+      let color = 0
+      if (d < 10) color = 1
+      if (d < 9) color = (x * 7 + y * 13) % 5 === 0 ? 3 : 2
+      if (d < 4 && (x + y) % 2 === 0) color = 4
+      if (Math.abs(dx + 3) < 1 && Math.abs(dy + 2) < 1.5) color = 1
+      row.push(color)
+    }
+    art.push(row)
+  }
+  const span = Math.ceil(cells * scale)
+  const width = span + offsetX + 17
+  const height = span + offsetY + 23
+  const sharpData = new Uint8ClampedArray(width * height * 4).fill(255)
+  for (let y = 0; y < span; y++) {
+    for (let x = 0; x < span; x++) {
+      const row = art[Math.floor(y / scale)]
+      const cell = row?.[Math.floor(x / scale)]
+      if (cell === undefined) continue
+      sharpData.set(palette[cell], ((y + offsetY) * width + x + offsetX) * 4)
+    }
+  }
+  // A 3×3 box blur: the edges stay where they are but are no longer exact.
+  const data = new Uint8ClampedArray(sharpData.length)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      for (let c = 0; c < 4; c++) {
+        let sum = 0
+        let count = 0
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = x + dx
+            const ny = y + dy
+            if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue
+            sum += sharpData[(ny * width + nx) * 4 + c]
+            count++
+          }
+        }
+        data[(y * width + x) * 4 + c] = Math.round(sum / count)
+      }
+    }
+  }
+  return { image: { data, width, height }, art, palette, cells }
+}
+
+test('a sprite that sits off the image corner is snapped on its own pixel edges', () => {
+  // 12.6-px pixels: not a whole number, so a grid stepped in whole pixels drifts off them.
+  const scale = 12.6
+  const { image, art, palette, cells } = makeOffsetSprite(scale, 7, 5)
+  const grid = snap(image, { colorVariety: 16, output: 'resized' })
+
+  // Every cut inside the art lands on an edge between two of its pixels (7 + 12.6k, 5 + 12.6k).
+  const offCol = grid.sourceColCuts.filter((c) => c > 9 && c < 5 + cells * scale)
+  const offRow = grid.sourceRowCuts.filter((c) => c > 7 && c < 3 + cells * scale)
+  const distance = (cut, offset) => {
+    const m = (((cut - offset) % scale) + scale) % scale
+    return Math.min(m, scale - m)
+  }
+  assert.ok(offCol.length >= cells - 2, `only ${offCol.length} column cuts in the art`)
+  assert.ok(
+    offCol.every((c) => distance(c, 7) <= 1.5),
+    `column cuts ${offCol.join(',')}`,
+  )
+  assert.ok(
+    offRow.every((c) => distance(c, 5) <= 1.5),
+    `row cuts ${offRow.join(',')}`,
+  )
+
+  // And the art comes back pixel for pixel: each of its pixels has a cell of its own.
+  const cellAt = (cuts, position) =>
+    cuts.findIndex((c, i) => position >= c && position < cuts[i + 1])
+  let wrong = 0
+  for (let y = 0; y < cells; y++) {
+    for (let x = 0; x < cells; x++) {
+      const col = cellAt(grid.sourceColCuts, 7 + (x + 0.5) * scale)
+      const row = cellAt(grid.sourceRowCuts, 5 + (y + 0.5) * scale)
+      const o = (row * grid.width + col) * 4
+      const expected = palette[art[y][x]]
+      const off =
+        Math.abs(grid.data[o] - expected[0]) +
+        Math.abs(grid.data[o + 1] - expected[1]) +
+        Math.abs(grid.data[o + 2] - expected[2])
+      if (off > 60) wrong++
+    }
+  }
+  assert.ok(wrong <= cells * cells * 0.02, `${wrong} of ${cells * cells} pixels differ`)
+})
